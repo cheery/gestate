@@ -1,0 +1,651 @@
+# SLIPSTREAM — liquid/techstep drum & bass at 174 BPM.
+#
+#   python -m gestate.audioperform examples/audio/slipstream.ges -o slipstream.wav --seconds 92 --report
+#   python -m gestate.workbench examples/audio/slipstream.ges
+#
+# Sixty-four bars in F minor (with an Ab-major / Db-lydian breakdown in
+# the middle): fog intro, rolling build, full two-step drop with split
+# sub and notch-sweeping Reese bass, a quiet modulated breakdown that
+# stops dead on a half-cadence, a brighter second drop with ride shimmer
+# and a tritone-sub turnaround, and an echoing afterglow.
+#
+# One through-line — the glassy FM arp — carries across every section so
+# the contrasts belong to one piece.  The sidechain reads the actual kick
+# through `follow`, so the pad and Reese breathe when the break hits and
+# open full-width the instant the drums drop out.
+
+Key := Key Int Int                          # MIDI key, velocity (0..127)
+
+instance FromMIDI Key where
+    noteOn ch p v = Just (Key p v)
+
+instance Notable Key where
+    noteKey q = case q of
+        Key k v -> k
+    noteVel q = case q of
+        Key k v -> v
+    manner _ = Plain
+
+# ── Parameters ───────────────────────────────────────────────────────────
+
+#: How fiercely the Reese filter opens and bites.
+reeseBite : Sig Float
+reeseBite = mkKnob 0.65
+
+#: How much hall reverb and stereo delay bloom around the melodic layers.
+space : Sig Float
+space = mkKnob 0.52
+
+# ── Live scopes for the workbench ────────────────────────────────────────
+
+sink spectro "low end" lowBus
+
+sink spectro "reese + melody" (0.5 * reese + 0.5 * arp + 0.5 * lead)
+
+# ── Voice banks ──────────────────────────────────────────────────────────
+
+voices sub   2 subVoice   : Sig Float
+voices reese 2 reeseVoice : Sig Float
+voices pad   6 padVoice   : Sig Float
+voices arp   5 arpVoice   : Sig Float
+voices lead  3 leadVoice  : Sig Float
+
+voices kick  2 kickVoice  : Sig Float
+voices snare 3 snareVoice : Sig Float
+voices hat   2 hatVoice   : Sig Float
+voices ride  3 rideVoice  : Sig Float
+voices crash 2 crashVoice : Sig Float
+
+# ── Payload readers ──────────────────────────────────────────────────────
+
+hzOf : Key -> Float
+hzOf q = case q of
+    Key k v -> keyHz k
+
+velOf : Key -> Float
+velOf q = case q of
+    Key k v -> toFloat v / 127.0
+
+detuned : Float -> Sig Float -> Sig Float
+detuned cents hz = map (h => centsHz cents h) hz
+
+# ── The drum kit ─────────────────────────────────────────────────────────
+#
+# Built for 174 BPM: short, tight, high-contrast.  The snare's velocity
+# scales its rattle quadratically, so ghost hits stay woody and quiet
+# while backbeats on two and four crack cleanly through the mix.
+
+kickVoice : Sig Gate -> Sig Key -> Sig Float
+kickVoice g s = drive 1.4
+                    (sine (48.0 + 155.0 * perc 42.0 g) * perc 16.0 g
+                   + 0.2 * bandpassSvf 1900.0 0.35 (white 11) * perc 145.0 g)
+              * !velOf s
+
+snareVoice : Sig Gate -> Sig Key -> Sig Float
+snareVoice g s = drive 1.45
+                    ((sine (192.0 + 98.0 * perc 55.0 g) * perc 24.0 g
+                    + 0.34 * triangle 214.0 * perc 22.0 g) * !velOf s
+                   + (0.72 * bandpassSvf 2600.0 0.35 (white 21)
+                    + 0.52 * highpassSvf 4800.0 0.25 (white 22))
+                     * perc 18.0 g * (!velOf s * !velOf s))
+
+hatVoice : Sig Gate -> Sig Key -> Sig Float
+hatVoice g s = (0.78 * highpassSvf 8600.0 0.22 (white 31)
+              + 0.22 * highpassSvf 7200.0 0.38 (pm 4120.0 (0.85 * sine 5890.0)))
+             * perc 72.0 g * !velOf s
+
+rideVoice : Sig Gate -> Sig Key -> Sig Float
+rideVoice g s = (0.62 * highpassSvf 6400.0 0.25 (white 41)
+               + 0.38 * bandpassSvf 7900.0 0.45 (pm 3210.0 (1.05 * sine 4730.0)))
+              * perc 17.0 g * !velOf s
+
+crashVoice : Sig Gate -> Sig Key -> Sig Float
+crashVoice g s = (0.72 * highpassSvf 3800.0 0.2 (white 51)
+                + 0.28 * bandpassSvf 5400.0 0.3 (white 52))
+               * perc 2.1 g * !velOf s
+
+# ── Bass: split sub + notch-sweeping Reese ───────────────────────────────
+#
+# Sub owns 30..135 Hz in pure mono so the low end never phases; the Reese
+# lives above 115 Hz with three detuned saws, a moving notch, ladder bite
+# and soft saturation.
+
+subEnv : Adsr
+subEnv = Adsr 0.008 0.14 0.88 0.08
+
+subVoice : Sig Gate -> Sig Key -> Sig Float
+subVoice g s = lowpassSvf 140.0 0.1
+                   (0.92 * sine (!hzOf s) + 0.1 * sine (2.0 * !hzOf s))
+             * adsr subEnv g * !velOf s
+
+#: Three-bar notch sweep locked to `beat`, out of phase with the four-bar
+#: chords so the Reese texture keeps evolving across repeats.
+reeseNotch : Sig Float
+reeseNotch = map (b => 290.0 + 920.0 * (0.5 + 0.5 * sineOf (wrap (b / 12.0)))) beat
+
+#: Slower filter motion riding underneath the note envelope.
+reeseSwell : Sig Float
+reeseSwell = map (b => 0.5 + 0.5 * sineOf (wrap (b / 16.0))) beat
+
+reeseCut : Sig Gate -> Sig Float
+reeseCut g = map (x => clamp 200.0 4600.0 x)
+                 (320.0 + (950.0 + 2100.0 * reeseBite)
+                  * (0.38 * reeseSwell + 0.62 * adsr (Adsr 0.022 0.36 0.62 0.18) g))
+
+reeseVoice : Sig Gate -> Sig Key -> Sig Float
+reeseVoice g s = dcBlock
+                   (highpassSvf 115.0 0.15
+                     (drive 2.6
+                       (notchSvf reeseNotch 0.62
+                         (lowpassLadder (reeseCut g) 0.32
+                           (0.36 * saw (detuned (negate 16.0) (!hzOf s))
+                          + 0.36 * saw (!hzOf s)
+                          + 0.36 * saw (detuned 16.0 (!hzOf s))
+                          + 0.26 * pulse 0.34 (detuned 8.0 (2.0 * !hzOf s)))))))
+               * adsr (Adsr 0.015 0.18 0.84 0.14) g * !velOf s
+
+# ── Harmony, through-line arp, and lead ──────────────────────────────────
+
+padCut : Sig Gate -> Sig Float
+padCut g = map (x => clamp 220.0 3800.0 x)
+               (360.0 + 1850.0 * adsr (Adsr 0.55 1.0 0.58 1.2) g)
+
+padVoice : Sig Gate -> Sig Key -> Sig Float
+padVoice g s = highpassSvf 165.0 0.15
+                 (lowpassSvf (padCut g) 0.18
+                   (0.42 * saw (detuned (negate 10.0) (!hzOf s))
+                  + 0.42 * saw (detuned 10.0 (!hzOf s))
+                  + 0.26 * triangle (2.0 * !hzOf s)))
+             * adsr (Adsr 0.35 0.8 0.76 1.15) g * !velOf s * 0.52
+
+#: Glassy FM electric-bell pluck — the through-line heard from bar 1 to bar 64.
+arpVoice : Sig Gate -> Sig Key -> Sig Float
+arpVoice g s = highpassSvf 250.0 0.15
+                 (0.74 * pm (!hzOf s)
+                           (0.48 * adsr (Adsr 0.002 0.24 0.06 0.14) g
+                                 * sine (3.0 * !hzOf s))
+                + 0.34 * sine (2.0 * !hzOf s) * perc 12.0 g)
+             * adsr (Adsr 0.003 0.36 0.14 0.3) g * !velOf s * 0.64
+
+#: Singing liquid lead: pulse + detuned saw, gentle vibrato, expressive filter.
+leadCut : Sig Gate -> Sig Float
+leadCut g = map (x => clamp 340.0 5600.0 x)
+                (560.0 + 3000.0 * adsr (Adsr 0.018 0.38 0.46 0.3) g)
+
+leadVoice : Sig Gate -> Sig Key -> Sig Float
+leadVoice g s = highpassSvf 240.0 0.15
+                  (drive 1.35
+                    (lowpassSvf (leadCut g) 0.28
+                      (0.56 * pulse 0.34 ((!hzOf s) * (1.0 + 0.0045 * sine 5.4))
+                     + 0.44 * saw (detuned 6.0 ((!hzOf s) * (1.0 + 0.0045 * sine 5.4))))))
+              * adsr (Adsr 0.012 0.28 0.68 0.32) g * !velOf s * 0.54
+
+# ── Mix & stereo stage ───────────────────────────────────────────────────
+#
+# Kick follower ducks the pad and Reese dynamically: when the kick hits,
+# space opens; in the drumless breakdown, `duck` recovers to 1.0.
+# Sub, kick and snare stay mono-centred; Reese, pad, hats/ride, ping-pong
+# echoes and dual-channel hall spread wide across the stereo field.
+
+kickFollow : Sig Float
+kickFollow = follow 0.003 0.13 kick
+
+duck : Sig Float
+duck = map (e => clamp 0.46 1.0 (1.0 - 0.58 * e)) kickFollow
+
+padDucked : Sig Float
+padDucked = duck * pad
+
+reeseDucked : Sig Float
+reeseDucked = duck * reese
+
+#: Wide stereo Reese: chorus on the left, detuned flanger+chorus on the right.
+reeseL : Sig Float
+reeseL = chorus 0.27 0.78 reeseDucked
+
+reeseR : Sig Float
+reeseR = chorus 0.43 0.78 (flanger 0.19 0.55 reeseDucked)
+
+#: Wide liquid pad: two contrasting chorus rates plus gentle phase decorrelation.
+padL : Sig Float
+padL = chorus 0.21 0.75 padDucked
+
+padR : Sig Float
+padR = allpass 0.019 0.55 (chorus 0.37 0.75 padDucked)
+
+#: Ping-pong tempo-synced delays at 174 BPM:
+#: dotted-eighth (0.2586 s) for the arp, dotted-eighth / quarter (0.3448 s) for lead.
+arpEcho : Sig Float
+arpEcho = echo 0.2586 0.42 arp
+
+leadEcho : Sig Float
+leadEcho = echo 0.3448 0.38 lead
+
+#: Two slightly different halls so the stereo tail breathes in 3D.
+hallSend : Sig Float
+hallSend = 0.2 * snare + 0.32 * crash + 0.42 * padDucked + 0.3 * arp + 0.32 * lead
+
+hallL : Sig Float
+hallL = reverb 2.0 0.40 (hallSend + 0.18 * leadEcho)
+
+hallR : Sig Float
+hallR = reverb 2.38 0.45 (allpass 0.023 0.5 (hallSend + 0.18 * arpEcho))
+
+#: Tight mono core: kick, sub, snare body.
+lowBus : Sig Float
+lowBus = 0.52 * kick + 0.39 * sub + 0.37 * snare
+
+leftMix : Sig Float
+leftMix = lowBus
+        + 0.38 * reeseL
+        + 0.44 * padL
+        + 0.52 * arp + 0.36 * lead
+        + 0.28 * hat + 0.13 * ride + 0.25 * crash
+        + space * (0.12 * arpEcho + 0.36 * leadEcho + 0.26 * hallL)
+
+rightMix : Sig Float
+rightMix = lowBus
+         + 0.38 * reeseR
+         + 0.44 * padR
+         + 0.32 * arp + 0.54 * lead
+         + 0.13 * hat + 0.29 * ride + 0.21 * crash
+         + space * (0.36 * arpEcho + 0.12 * leadEcho + 0.26 * hallR)
+
+sound : Sig Stereo
+sound = pair (brickwall 0.92 (0.64 * leftMix))
+             (brickwall 0.92 (0.64 * rightMix))
+
+# ═════════════════════════════ THE SCORE ═════════════════════════════════
+#
+# 64 bars at 174 BPM (~88.3 s, plus 4 s reverb ringout).
+# Every 4-beat bar is built out of explicit beats or `g4` sixteenth cells
+# so every part aligns on the grid with zero drift.
+
+bpm : Int
+bpm = 174
+
+#: Four sixteenth slots packed into exactly one beat.
+g4 : [: a :] -> [: a :] -> [: a :] -> [: a :] -> [: a :]
+g4 a b c d = (a ++ b ++ c ++ d) |/ 4
+
+#: Two eighth slots packed into one beat.
+g2 : [: a :] -> [: a :] -> [: a :]
+g2 a b = (a ++ b) |/ 2
+
+twice : [: a :] -> [: a :]
+twice x = x ++ x
+
+quad : [: a :] -> [: a :]
+quad x = twice x ++ twice x
+
+barRest : [: a :]
+barRest = r |* 4
+
+barsRest : Int -> [: a :]
+barsRest n = r |* (4 * n)
+
+# ── Note helpers ─────────────────────────────────────────────────────────
+
+n : Int -> Int -> [: Key :]
+n k v = '(Key k v)
+
+kk : Int -> [: Key :]
+kk v = '(Key 36 v)
+
+sn : Int -> [: Key :]
+sn v = '(Key 38 v)
+
+hh : Int -> [: Key :]
+hh v = '(Key 42 v)
+
+rd : Int -> [: Key :]
+rd v = '(Key 51 v)
+
+cr : Int -> [: Key :]
+cr v = '(Key 49 v)
+
+# ── Drum patterns (each exactly 1 bar = 4 beats) ─────────────────────────
+
+#: Classic two-step DnB kick (1 and the "and" of 3).
+kMain : [: Key :]
+kMain = g4 (kk 116) r r r
+     ++ r
+     ++ g4 r r (kk 104) r
+     ++ r
+
+#: Rolling kick with a soft syncopated ghost on step 11.
+kRoll : [: Key :]
+kRoll = g4 (kk 116) r r r
+     ++ r
+     ++ g4 r r (kk 104) (kk 52)
+     ++ r
+
+#: 4th-bar kick switch-up.
+kTurn : [: Key :]
+kTurn = g4 (kk 116) r r r
+     ++ g4 r r (kk 86) r
+     ++ g4 r r (kk 104) r
+     ++ r
+
+#: 8th-bar jungle fill kick.
+kFill : [: Key :]
+kFill = g4 (kk 116) r r r
+     ++ g4 r r (kk 90) r
+     ++ g4 r r r (kk 82)
+     ++ r
+
+#: Snare backbeats (2 and 4) with rolling 16th ghost-note shuffle.
+sMain : [: Key :]
+sMain = r
+     ++ g4 (sn 118) r r (sn 36)
+     ++ g4 r (sn 40) r r
+     ++ g4 (sn 120) r r (sn 32)
+
+sRoll : [: Key :]
+sRoll = r
+     ++ g4 (sn 118) r r (sn 38)
+     ++ g4 r (sn 44) r r
+     ++ g4 (sn 120) r (sn 34) (sn 46)
+
+sTurn : [: Key :]
+sTurn = r
+     ++ g4 (sn 118) r r (sn 40)
+     ++ g4 r (sn 44) r r
+     ++ g4 (sn 120) r (sn 62) (sn 84)
+
+sFill : [: Key :]
+sFill = r
+     ++ g4 (sn 118) r r (sn 46)
+     ++ g4 (sn 56) r (sn 76) r
+     ++ g4 (sn 108) (sn 70) (sn 114) (sn 92)
+
+#: Stripped build snare (quiet ghosts only — sets up the drop).
+sGhostOnly : [: Key :]
+sGhostOnly = r
+          ++ g4 (sn 68) r r (sn 28)
+          ++ g4 r (sn 32) r r
+          ++ g4 (sn 74) r r (sn 26)
+
+#: Two-bar tension snare roll ending with a hard 1.5-beat breath!
+sBuild2 : [: Key :]
+sBuild2 = g2 (sn 46) (sn 54) ++ g2 (sn 62) (sn 70)
+       ++ g2 (sn 78) (sn 86) ++ g2 (sn 94) (sn 102)
+       ++ g4 (sn 72) (sn 80) (sn 88) (sn 96)
+       ++ g4 (sn 104) (sn 112) (sn 120) r
+       ++ r ++ r
+
+#: Rolling 16th hi-hats with natural dynamic push-pull.
+hRoll : [: Key :]
+hRoll = g4 (hh 84) (hh 42) (hh 68) (hh 46)
+     ++ g4 (hh 80) (hh 40) (hh 66) (hh 44)
+     ++ g4 (hh 86) (hh 44) (hh 70) (hh 48)
+     ++ g4 (hh 82) (hh 42) (hh 68) (hh 50)
+
+hSoft : [: Key :]
+hSoft = g4 (hh 44) (hh 22) (hh 36) (hh 24)
+     ++ g4 (hh 42) (hh 20) (hh 34) (hh 22)
+     ++ g4 (hh 46) (hh 24) (hh 38) (hh 26)
+     ++ g4 (hh 44) (hh 22) (hh 36) (hh 24)
+
+#: Metallic jazz-DnB ride shimmer for Drop 2.
+rShimmer : [: Key :]
+rShimmer = g4 (rd 86) (rd 44) (rd 72) (rd 48)
+        ++ g4 (rd 80) (rd 42) (rd 70) (rd 46)
+        ++ g4 (rd 88) (rd 46) (rd 74) (rd 50)
+        ++ g4 (rd 82) (rd 44) (rd 72) (rd 52)
+
+#: Full 8-bar DnB breakbeat phrase: main, roll, main, turn, main, roll, main, fill.
+break8 : [: Void :]
+break8 = ((kMain ++ kRoll ++ kMain ++ kTurn ++ kMain ++ kRoll ++ kMain ++ kFill) >>= voices.kick)
+      || ((sMain ++ sRoll ++ sMain ++ sTurn ++ sMain ++ sRoll ++ sMain ++ sFill) >>= voices.snare)
+      || ((quad hRoll ++ quad hRoll) >>= voices.hat)
+
+break8Ride : [: Void :]
+break8Ride = break8 || ((quad rShimmer ++ quad rShimmer) >>= voices.ride)
+
+crashHit : Int -> [: Void :]
+crashHit v = ((cr v ++ r |* 3) >>= voices.crash)
+
+# ── Harmony: F minor (Drop), Ab major / Db Lydian (Breakdown) ────────────
+
+chord4 : Int -> Int -> Int -> Int -> Int -> [: Key :]
+chord4 a b c d v = n a v || n b v || n c v || n d v
+
+chFm9   : Int -> [: Key :]
+chFm9   v = chord4 53 56 63 67 v       # F3 Ab3 Eb4 G4
+
+chDbM7  : Int -> [: Key :]
+chDbM7  v = chord4 49 53 56 60 v       # Db3 F3 Ab3 C4
+
+chBbm9  : Int -> [: Key :]
+chBbm9  v = chord4 46 49 56 60 v       # Bb2 Db3 Ab3 C4
+
+chC7b9  : Int -> [: Key :]
+chC7b9  v = chord4 48 52 58 61 v       # C3 E3 Bb3 Db4
+
+chAbM7  : Int -> [: Key :]
+chAbM7  v = chord4 44 48 51 55 v       # Ab2 C3 Eb3 G3
+
+chEbM7  : Int -> [: Key :]
+chEbM7  v = chord4 51 55 58 62 v       # Eb3 G3 Bb3 D4
+
+chGm7b5 : Int -> [: Key :]
+chGm7b5 v = chord4 43 46 49 53 v       # G2 Bb2 Db3 F3
+
+chGb9   : Int -> [: Key :]
+chGb9   v = chord4 42 46 52 56 v       # Gb2 Bb2 E3 Ab3 (tritone sub -> Fm9)
+
+#: Two-bar held pad chord.
+p2 : [: Key :] -> [: Key :]
+p2 c = c |* 8
+
+#: One-bar held pad chord.
+p1 : [: Key :] -> [: Key :]
+p1 c = c |* 4
+
+#: Rule-of-three 16-bar F minor pad cycle:
+#:   1) Fm9 -> DbM7 -> Bbm9 -> C7b9     (say it once)
+#:   2) Fm9 -> AbM7 -> EbM7 -> C7b9     (lift through relative major)
+padDrop1 : [: Key :]
+padDrop1 = p2 (chFm9 82)  ++ p2 (chDbM7 78) ++ p2 (chBbm9 80) ++ p2 (chC7b9 84)
+        ++ p2 (chFm9 84)  ++ p2 (chAbM7 82) ++ p2 (chEbM7 82) ++ p2 (chC7b9 88)
+
+#: Drop 2 breaks the third repetition with a chromatic Gb9 (bII9) -> Fm9!
+padDrop2 : [: Key :]
+padDrop2 = p2 (chFm9 88)  ++ p2 (chDbM7 84) ++ p2 (chBbm9 86) ++ p2 (chC7b9 90)
+        ++ p2 (chDbM7 88) ++ p2 (chBbm9 86) ++ p2 (chGb9 92)  ++ p2 (chFm9 90)
+
+# ── Bass: syncopated DnB sub + Reese lines ───────────────────────────────
+
+#: 1-bar rolling sub pattern: strong downbeat (2.5 beats) + syncopated
+#: pickup on step 10 (1.5 beats) locked straight to the two-step kick!
+subBar : Int -> Int -> Int -> [: Key :]
+subBar k1 k2 v = (n k1 v |* 10 ++ n k2 (v - 10) |* 6) |/ 4
+
+#: 2-bar sub phrase: held weight on bar 1, syncopated motion on bar 2.
+sub2 : Int -> Int -> Int -> [: Key :]
+sub2 k1 k2 v = (n k1 v |* 4) ++ subBar k1 k2 v
+
+#: Reese phrase: octave above sub with rhythmic stabs and harmonic leans.
+reese2 : Int -> Int -> Int -> Int -> [: Key :]
+reese2 k1 k2 k3 v = (n k1 v |* 10 ++ n k2 (v - 8) |* 6) |/ 4
+                 ++ (n k1 (v - 4) |* 6 ++ n k3 v |* 4 ++ n k2 (v - 6) |* 6) |/ 4
+
+subDrop1 : [: Key :]
+subDrop1 = sub2 29 29 108 ++ sub2 25 27 104 ++ sub2 34 32 106 ++ sub2 24 27 108
+        ++ sub2 29 32 110 ++ sub2 32 31 106 ++ sub2 27 29 106 ++ sub2 24 28 112
+
+reeseDrop1 : [: Key :]
+reeseDrop1 = reese2 41 44 48 92 ++ reese2 37 39 44 88
+          ++ reese2 46 44 49 90 ++ reese2 36 39 43 94
+          ++ reese2 41 44 48 96 ++ reese2 44 43 51 92
+          ++ reese2 39 41 46 92 ++ reese2 36 40 43 98
+
+subDrop2 : [: Key :]
+subDrop2 = sub2 29 32 112 ++ sub2 25 27 108 ++ sub2 34 32 110 ++ sub2 24 28 112
+        ++ sub2 25 27 110 ++ sub2 34 32 110 ++ sub2 30 30 114 ++ sub2 29 24 114
+
+reeseDrop2 : [: Key :]
+reeseDrop2 = reese2 41 48 44 98 ++ reese2 37 44 39 94
+          ++ reese2 46 49 44 96 ++ reese2 36 40 46 100
+          ++ reese2 37 44 41 96 ++ reese2 46 49 53 96
+          ++ reese2 42 46 49 102 ++ reese2 41 44 48 100
+
+# ── Through-line: the glassy FM arp motif ────────────────────────────────
+#
+# An 8th-note syncopated motif built on guide tones (3rd, 7th, 9th) that
+# carries from bar 1 through the breakdown all the way to the afterglow.
+
+arpCell : Int -> Int -> Int -> Int -> Int -> [: Key :]
+arpCell a b c d v = g2 (n a v) (n b (v - 14))
+                 ++ g2 r (n c (v - 6))
+                 ++ g2 (n d (v - 10)) (n c (v - 18))
+                 ++ g2 (n b (v - 12)) r
+
+arpFm   : Int -> [: Key :]
+arpFm   v = arpCell 65 68 72 75 v      # F4 Ab4 C5 Eb5
+
+arpDb   : Int -> [: Key :]
+arpDb   v = arpCell 65 68 72 73 v      # F4 Ab4 C5 Db5
+
+arpBbm  : Int -> [: Key :]
+arpBbm  v = arpCell 65 68 70 72 v      # F4 Ab4 Bb4 C5
+
+arpC7   : Int -> [: Key :]
+arpC7   v = arpCell 64 67 70 73 v      # E4 G4 Bb4 Db5
+
+arpAb   : Int -> [: Key :]
+arpAb   v = arpCell 68 72 75 79 v      # Ab4 C5 Eb5 G5
+
+arpEb   : Int -> [: Key :]
+arpEb   v = arpCell 67 70 74 75 v      # G4 Bb4 D5 Eb5
+
+arpGm   : Int -> [: Key :]
+arpGm   v = arpCell 65 67 70 73 v      # F4 G4 Bb4 Db5
+
+arpGb   : Int -> [: Key :]
+arpGb   v = arpCell 66 70 73 76 v      # Gb4 Bb4 Db5 E5
+
+arpDrop1 : [: Key :]
+arpDrop1 = twice (arpFm 76)  ++ twice (arpDb 72)  ++ twice (arpBbm 74) ++ twice (arpC7 78)
+        ++ twice (arpFm 80)  ++ twice (arpAb 78)  ++ twice (arpEb 78)  ++ twice (arpC7 82)
+
+arpDrop2 : [: Key :]
+arpDrop2 = twice (arpFm 84)  ++ twice (arpDb 80)  ++ twice (arpBbm 82) ++ twice (arpC7 86)
+        ++ twice (arpDb 84)  ++ twice (arpBbm 84) ++ twice (arpGb 88)  ++ twice (arpFm 86)
+
+# ── Lead melodies (guide-tone targets, Rule of Three) ────────────────────
+#
+# Targets: C5 (5th of Fm), G5 (9th of Fm), Ab5 (3rd of Fm), E5->F5 pull.
+
+leadHook1 : [: Key :]
+leadHook1 = (n 72 94 |* 2 ++ g2 (n 75 88) (n 77 92) ++ r)           # bar 1: Fm9 (C5 Eb5 F5)
+         ++ (n 79 96 |* 2 ++ g2 (n 77 86) (n 75 84) ++ n 72 82)    # bar 2: hold G5 -> C5
+         ++ (n 75 94 |* 2 ++ g2 (n 79 92) (n 80 96) ++ r)          # bar 3: AbM7 (Eb5 G5 Ab5)
+         ++ (n 79 92 |* 2 ++ n 75 86 ++ r)                         # bar 4: settle on G5->Eb5
+         ++ (n 74 92 |* 2 ++ g2 (n 75 88) (n 79 94) ++ r)          # bar 5: EbM7 (D5 Eb5 G5)
+         ++ (n 77 90 |* 2 ++ g2 (n 75 84) (n 74 82) ++ r)          # bar 6: F5 -> Eb5 -> D5
+         ++ (n 76 96 |* 2 ++ g2 (n 79 92) (n 82 98) ++ r)          # bar 7: C7b9 (E5 G5 Bb5)
+         ++ (n 80 94 |* 2 ++ n 76 90 |* 2)                         # bar 8: Ab5 -> E5 (pulls to F5!)
+
+#: Lyrical sparse breakdown melody in Ab major / Db Lydian (bars 33..40).
+leadBreak : [: Key :]
+leadBreak = (r ++ n 77 82 |* 3)                                    # DbM7: F5
+         ++ (n 79 84 |* 2 ++ n 75 78 |* 2)                         # Lydian G5 -> Eb5
+         ++ (n 74 80 |* 2 ++ g2 (n 75 78) (n 79 84) ++ r)          # EbM7: D5 Eb5 G5
+         ++ (n 75 78 |* 3 ++ r)                                    # settle Eb5
+         ++ (n 72 82 |* 2 ++ g2 (n 75 80) (n 77 84) ++ r)          # Fm9: C5 Eb5 F5
+         ++ (n 79 86 |* 2 ++ n 80 88 |* 2)                         # climb G5 -> Ab5
+         ++ (n 79 84 |* 2 ++ n 75 80 |* 2)                         # AbM7: G5 -> Eb5
+         ++ (n 72 76 |* 3 ++ r)                                    # rest on C5
+
+#: Higher, urgent Drop 2 call-and-response (bars 45..60).
+leadDrop2A : [: Key :]
+leadDrop2A = (n 77 100 |* 2 ++ g2 (n 80 94) (n 84 102) ++ r)       # Fm9: F5 Ab5 C6!
+          ++ (n 82 96 |* 2 ++ g2 (n 80 90) (n 77 88) ++ r)         # Bb5 Ab5 F5
+          ++ (n 77 96 |* 2 ++ g2 (n 75 90) (n 72 88) ++ r)         # DbM7: F5 Eb5 C5
+          ++ (n 73 92 |* 2 ++ n 72 86 |* 2)                        # Db5 -> C5
+          ++ (n 70 94 |* 2 ++ g2 (n 73 90) (n 77 96) ++ r)         # Bbm9: Bb4 Db5 F5
+          ++ (n 75 90 |* 2 ++ n 73 86 ++ r)
+          ++ (n 76 98 |* 2 ++ g2 (n 79 94) (n 82 100) ++ r)        # C7b9 tension
+          ++ (n 85 98 |* 2 ++ n 82 92 ++ n 79 90)                  # Db6 -> Bb5 -> G5
+
+leadDrop2B : [: Key :]
+leadDrop2B = (n 80 100 |* 2 ++ g2 (n 77 94) (n 75 92) ++ r)        # DbM7: Ab5 F5 Eb5
+          ++ (n 72 92 |* 2 ++ n 77 96 |* 2)
+          ++ (n 73 96 |* 2 ++ g2 (n 77 94) (n 80 98) ++ r)         # Bbm9: Db5 F5 Ab5
+          ++ (n 82 98 |* 2 ++ n 80 92 |* 2)
+          ++ (n 82 102 |* 2 ++ g2 (n 78 96) (n 76 98) ++ r)        # Gb9 tritone sub! Bb5 Gb5 E5
+          ++ (n 76 98 |* 2 ++ g2 (n 75 92) (n 76 96) ++ r)         # chromatic pull E5 -> F5
+          ++ (n 77 104 |* 3 ++ g2 (n 75 92) (n 72 88))             # Fm9 triumphant resolution!
+          ++ (n 77 96 |* 2 ++ r |* 2)
+
+# ═════════════════════════════ SECTIONS ══════════════════════════════════
+
+#: 1. INTRO (bars 1..8): atmospheric fog pad, through-line arp, soft hats
+#:    entering at bar 5, deep distant F1 sub hinting underneath.
+secIntro : [: Void :]
+secIntro = ((p2 (chFm9 78) ++ p2 (chDbM7 74) ++ p2 (chBbm9 78) ++ p2 (chC7b9 80)) >>= voices.pad)
+        || ((twice (arpFm 78) ++ twice (arpDb 74) ++ twice (arpBbm 76) ++ twice (arpC7 80)) >>= voices.arp)
+        || ((barsRest 4 ++ quad hSoft) >>= voices.hat)
+        || ((barsRest 4 ++ (n 29 74 |* 8) ++ (n 34 72 |* 8)) >>= voices.sub)
+
+#: 2. BUILD (bars 9..16): rolling hats, ghosted snare, rising kick from
+#:    bar 13, Reese creeping in, two-bar snare roll into a half-bar breath.
+secBuild : [: Void :]
+secBuild = ((p2 (chFm9 74) ++ p2 (chDbM7 72) ++ p2 (chBbm9 76) ++ p1 (chC7b9 82) ++ p1 (chC7b9 88)) >>= voices.pad)
+        || ((twice (arpFm 74) ++ twice (arpDb 72) ++ twice (arpBbm 76) ++ twice (arpC7 82)) >>= voices.arp)
+        || ((quad hRoll ++ twice hRoll ++ hRoll ++ (g4 (hh 80) (hh 44) (hh 72) (hh 50) ++ g4 (hh 88) (hh 52) r r ++ r ++ r)) >>= voices.hat)
+        || ((quad sGhostOnly ++ twice sGhostOnly ++ sBuild2) >>= voices.snare)
+        || ((barsRest 4 ++ kMain ++ kRoll ++ (g4 (kk 96) r r r ++ r ++ g4 (kk 100) r r r ++ r) ++ (g4 (kk 106) r r r ++ g4 (kk 110) r r r ++ r ++ r)) >>= voices.kick)
+        || ((barsRest 4 ++ reese2 46 44 49 62 ++ (n 36 74 |* 4) ++ (n 36 86 |* 2 ++ r |* 2)) >>= voices.reese)
+        || ((sub2 29 29 86 ++ sub2 25 27 84 ++ sub2 34 32 88 ++ (n 24 92 |* 6 ++ r |* 2)) >>= voices.sub)
+
+#: 3. DROP 1 (bars 17..32): full two-step breakbeat, deep sub + Reese,
+#:    lush liquid chords, through-line arp, lead enters on bar 25.
+secDrop1 : [: Void :]
+secDrop1 = (crashHit 110 ++ barsRest 7 ++ crashHit 96 ++ barsRest 7)
+        || (break8 ++ break8)
+        || (padDrop1 >>= voices.pad)
+        || (subDrop1 >>= voices.sub)
+        || (reeseDrop1 >>= voices.reese)
+        || (arpDrop1 >>= voices.arp)
+        || ((barsRest 8 ++ leadHook1) >>= voices.lead)
+
+#: 4. BREAKDOWN (bars 33..44): binary contrast! Drums & Reese drop out;
+#:    modulation into Ab major / Db Lydian (bars 33..40), then dark pivot
+#:    Bbm9 -> Gm7b5 -> C7b9 (bars 41..44) with a snare roll and hard stop.
+secBreakdown : [: Void :]
+secBreakdown = (crashHit 104 ++ barsRest 11)
+            || ((p2 (chDbM7 78) ++ p2 (chEbM7 78) ++ p2 (chFm9 76) ++ p2 (chAbM7 80)
+              ++ p1 (chBbm9 76) ++ p1 (chGm7b5 80) ++ p1 (chC7b9 84) ++ (chC7b9 88 |* 2 ++ r |* 2)) >>= voices.pad)
+            || ((twice (arpDb 76) ++ twice (arpEb 76) ++ twice (arpFm 74) ++ twice (arpAb 78)
+              ++ arpBbm 76 ++ arpGm 78 ++ arpC7 82 ++ (g2 (n 64 84) (n 67 80) ++ g2 (n 70 86) r ++ r |* 2)) >>= voices.arp)
+            || ((leadBreak ++ barsRest 4) >>= voices.lead)
+            || ((barsRest 8 ++ (n 34 86 |* 4) ++ (n 31 88 |* 4) ++ (n 24 94 |* 6 ++ r |* 2)) >>= voices.sub)
+            || ((barsRest 10 ++ sBuild2) >>= voices.snare)
+            || ((barsRest 10 ++ hSoft ++ (g4 (hh 56) (hh 30) (hh 52) (hh 34) ++ g4 (hh 66) (hh 40) r r ++ r ++ r)) >>= voices.hat)
+
+#: 5. DROP 2 (bars 45..60): full tilt — metallic ride shimmer joins the
+#:    break, brighter octave lead, tritone-sub Gb9 turnaround into Fm9.
+secDrop2 : [: Void :]
+secDrop2 = (crashHit 120 ++ barsRest 7 ++ crashHit 108 ++ barsRest 7)
+        || (break8Ride ++ break8Ride)
+        || (padDrop2 >>= voices.pad)
+        || (subDrop2 >>= voices.sub)
+        || (reeseDrop2 >>= voices.reese)
+        || (arpDrop2 >>= voices.arp)
+        || ((leadDrop2A ++ leadDrop2B) >>= voices.lead)
+
+#: 6. OUTRO (bars 61..64): drums strip away on a crash; final warm Fm9
+#:    and echoing through-line arp resolve to F minor and fade into the hall.
+secOutro : [: Void :]
+secOutro = (crashHit 100 ++ barsRest 3)
+        || ((kMain ++ r |* 12) >>= voices.kick)
+        || ((hSoft ++ hSoft ++ r |* 8) >>= voices.hat)
+        || ((p2 (chFm9 74) ++ (chFm9 64 |* 6 ++ r |* 2)) >>= voices.pad)
+        || ((arpFm 72 ++ arpFm 60 ++ arpFm 46 ++ (n 65 56 |* 2 ++ r |* 2)) >>= voices.arp)
+        || (((n 29 90 |* 8) ++ (n 29 74 |* 4) ++ barRest) >>= voices.sub)
+
+score : [: Void :]
+score = secIntro ++ secBuild ++ secDrop1 ++ secBreakdown ++ secDrop2 ++ secOutro

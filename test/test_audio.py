@@ -273,7 +273,19 @@ EXAMPLES = ["sine.ges", "blip.ges", "drums.ges", "knob.ges", "fm.ges",
             # no golden for the roster's standing reason; the three
             # cadences and the holes are what
             # `test_the_crossroads_lands_three_different_ways` asserts.
-            "crossroads.ges"]
+            "crossroads.ges",
+            # A 64-bar 174 BPM liquid/techstep drum & bass piece in F minor
+            # with split sub + notch-sweeping Reese bass, an Ab-major /
+            # Db-lydian breakdown, a through-line FM arp, and a ride-driven
+            # second drop.  Scored, so no golden for the roster's standing
+            # reason; `test_slipstream_holds_its_dnb_form` asserts its shape.
+            "slipstream.ges",
+            # A slow 48-bar 3/4 pastoral waltz at 72 BPM with written
+            # `tempoShape` rubato and zero percussion — cello, flute, harp,
+            # felt piano, and contrabass modulating D major -> B minor ->
+            # F major -> D major.  Scored, so no golden for the roster's
+            # standing reason; `test_stillwater_breathes_in_three` asserts it.
+            "stillwater.ges"]
 
 #: The ones with committed golden buffers — all of them, now.  `knob.ges`
 #: had none for as long as the interpreter and the engine disagreed about
@@ -1353,3 +1365,91 @@ def test_together_stops_calms_and_lands_major():
     keys = {k for e in ending if e[2] == "pad" for k, v in e[3]}
     assert {54, 66} <= keys
     assert not [k for e in ending for k, v in e[3] if k in (53, 65)]
+
+
+# ── `slipstream.ges` — 174 BPM drum & bass in F minor ────────────────────────
+
+
+def test_slipstream_holds_its_dnb_form():
+    """**The header's form, asserted.**
+
+    `examples/audio/slipstream.ges` claims 64 bars at 174 BPM across six
+    sections: intro, build, drop 1, a drumless modulated breakdown that
+    halts on a half-cadence breath, a ride-driven drop 2, and an outro,
+    with the glassy FM arp carrying through every section.
+    """
+    from gestate.audioscore import perform_voices
+
+    beat = BLUES_BEAT
+    bar = 4 * beat
+    bpm, events = perform_voices((AUDIO_DIR / "slipstream.ges").read_text(),
+                                 "", 4000, 0)
+    assert bpm == 174
+
+    # Section crash landmarks: Drop 1 (16, 24), Breakdown (32),
+    # Drop 2 (44, 52), Outro (60).
+    crashes = sorted(e[0] // bar for e in events if e[2] == "crash")
+    assert crashes == [16, 24, 32, 44, 52, 60]
+
+    # Through-line: the arp speaks in all six sections.
+    sections = [(0, 8), (8, 16), (16, 32), (32, 44), (44, 60), (60, 64)]
+    for lo, hi in sections:
+        assert any(e[2] == "arp" and lo * bar <= e[0] < hi * bar
+                   for e in events), f"arp silent in bars {lo}..{hi}"
+
+    # Binary contrast: breakdown bars 33..40 (0-based 32..40) have no kick,
+    # snare, hat, or Reese.
+    calm = [e for e in events if 32 * bar <= e[0] < 40 * bar]
+    assert not [e for e in calm if e[2] in ("kick", "snare", "hat", "reese")]
+
+    # Hard half-bar breath right before Drop 2 (last two beats of bar 44,
+    # 0-based 43): no new onsets in beats 2.5..4.
+    assert not [e for e in events if 43 * bar + 2 * beat <= e[0] < 44 * bar]
+
+    # Ride shimmer belongs exclusively to Drop 2 (bars 44..60).
+    rides = [e for e in events if e[2] == "ride"]
+    assert rides and all(44 * bar <= e[0] < 60 * bar for e in rides)
+
+
+# ── `stillwater.ges` — a slow 3/4 chamber waltz with rubato ──────────────────
+
+
+def test_stillwater_breathes_in_three():
+    """**The header's form, asserted.**
+
+    `examples/audio/stillwater.ges` is the opposite of drum & bass:
+    forty-eight bars of 3/4 with written `tempoShape` rubato and a final
+    ritardando, five acoustic/chamber banks (zero drums), a harp
+    through-line across all six sections, an F-major chromatic mediant
+    middle section, and two beats of stillness after the middle cadence.
+    """
+    from gestate.audioscore import perform_voices
+    from gestate.tempo import TempoEnvelope
+
+    beat = BLUES_BEAT
+    bar = 3 * beat                                  # 3/4 triple time
+    tempo, events = perform_voices((AUDIO_DIR / "stillwater.ges").read_text(),
+                                   "", 4000, 0)
+
+    # Written `tempoShape` produces a real TempoEnvelope whose coda
+    # genuinely stretches past steady 72 BPM (18 beats > 15.0 seconds).
+    assert isinstance(tempo, TempoEnvelope)
+    assert tempo.time_at(144.0) - tempo.time_at(126.0) > 16.5
+
+    # Five chamber banks, zero drums.
+    assert {e[2] for e in events} == {"cello", "contra", "felt", "flute", "harp"}
+
+    # Harp carries the through-line across all six sections.
+    sections = [(0, 4), (4, 16), (16, 24), (24, 34), (34, 42), (42, 48)]
+    for lo, hi in sections:
+        assert any(e[2] == "harp" and lo * bar <= e[0] < hi * bar
+                   for e in events), f"harp silent in 3/4 bars {lo}..{hi}"
+
+    # Section C (3/4 bars 24..28) modulates to F major (F natural & Bb present,
+    # no F sharp).
+    fmaj = [e for e in events if 24 * bar <= e[0] < 28 * bar]
+    pcs = {k % 12 for e in fmaj for k, _v in e[3]}
+    assert {5, 10} <= pcs and 6 not in pcs
+
+    # Middle breath: beats 1..2 of 3/4 bar 34 (0-based bar 33) have zero onsets.
+    assert not [e for e in events if 33 * bar <= e[0] < 33 * bar + 2 * beat]

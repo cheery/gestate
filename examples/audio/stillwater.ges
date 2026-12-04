@@ -1,0 +1,507 @@
+# STILLWATER — a slow pastoral waltz in 3/4, the opposite of drum & bass.
+#
+#   python -m gestate.audioperform examples/audio/stillwater.ges -o stillwater.wav --seconds 130 --report
+#   python -m gestate.workbench examples/audio/stillwater.ges
+#
+# Zero drums, zero sub-bass stomp, zero distortion.  Forty-eight bars of
+# 3/4 at 72 BPM with written `tempoShape` rubato and a final ritardando:
+# bowed cello (formant body + delayed vibrato), breathy flute, plucked
+# harp carrying the swaying through-line, muted felt piano, and bowed
+# contrabass — seated across a warm concert room.
+#
+# Harmonic arc: D major (lit and settled) -> B minor -> borrowed G minor
+# pivoting via C7 into F major (chromatic mediant, luminous and distant)
+# -> a half-cadence on A7 that slows into two beats of pure silence ->
+# the tender homecoming duet in D major, unwinding to 46 BPM at the close.
+
+Key := Key Int Int                          # MIDI key, velocity (0..127)
+
+instance FromMIDI Key where
+    noteOn ch p v = Just (Key p v)
+
+instance Notable Key where
+    noteKey q = case q of
+        Key k v -> k
+    noteVel q = case q of
+        Key k v -> v
+    manner _ = Plain
+
+# ── Parameters ───────────────────────────────────────────────────────────
+
+#: Tone colour of the chamber room — lower for candlelit warmth, higher for air.
+warmth : Sig Float
+warmth = mkKnob 0.58
+
+#: How much concert hall surrounds the quintet.
+room : Sig Float
+room = mkKnob 0.56
+
+# ── Live scopes for the workbench ────────────────────────────────────────
+
+sink scope "melody (cello + flute)" (0.65 * cello + 0.65 * flute)
+
+sink spectro "chamber blend" (0.5 * cello + 0.5 * flute + 0.5 * harp + 0.5 * felt)
+
+# ── Voice banks (a seated chamber quintet, zero drums) ───────────────────
+
+voices cello  2 celloVoice  : Sig Float
+voices flute  2 fluteVoice  : Sig Float
+voices harp   6 harpVoice   : Sig Float
+voices felt   6 feltVoice   : Sig Float
+voices contra 2 contraVoice : Sig Float
+
+# ── Payload readers ──────────────────────────────────────────────────────
+
+hzOf : Key -> Float
+hzOf q = case q of
+    Key k v -> keyHz k
+
+velOf : Key -> Float
+velOf q = case q of
+    Key k v -> toFloat v / 127.0
+
+# ── The instruments ──────────────────────────────────────────────────────
+
+#: Bowed cello: delayed vibrato (pure attack, blooming on held notes),
+#: three wooden body formants (air 125 Hz, wood 285 Hz, sheen 640 Hz),
+#: and a whisper of bow rosin at onset.
+celloBody : Sig Float -> Sig Float
+celloBody s = 0.55 * bandpassSvf 128.0 0.55 s
+            + 0.72 * bandpassSvf 285.0 0.5 s
+            + 0.42 * bandpassSvf 640.0 0.42 s
+            + 0.45 * lowpassSvf (900.0 + 1300.0 * warmth) 0.14 s
+
+celloVoice : Sig Gate -> Sig Key -> Sig Float
+celloVoice g s =
+    (celloBody (0.64 * saw ((!hzOf s) * (1.0 + 0.0062 * adsr (Adsr 0.48 0.2 1.0 0.3) g * sine 4.9))
+              + 0.36 * triangle ((!hzOf s) * (1.0 + 0.0062 * adsr (Adsr 0.48 0.2 1.0 0.3) g * sine 4.9)))
+   + 0.03 * bandpassSvf 1350.0 0.45 (white 13) * perc 20.0 g)
+  * adsr (Adsr 0.11 0.35 0.78 0.4) g * !velOf s * 0.62
+
+#: Breathy wooden flute: pure fundamental + gentle octave/twelfth partials,
+#: soft air-jet chiff at onset, whisper breath underneath, delayed vibrato.
+fluteVoice : Sig Gate -> Sig Key -> Sig Float
+fluteVoice g s =
+    (lowpassSvf (1800.0 + 2200.0 * warmth) 0.12
+      (0.78 * sine ((!hzOf s) * (1.0 + 0.0055 * adsr (Adsr 0.4 0.2 1.0 0.25) g * sine 5.35))
+     + 0.16 * sine (2.0 * (!hzOf s) * (1.0 + 0.0055 * adsr (Adsr 0.4 0.2 1.0 0.25) g * sine 5.35))
+     + 0.05 * triangle (3.0 * (!hzOf s)))
+   + 0.075 * bandpassSvf 2400.0 0.4 (white 29) * perc 14.0 g
+   + 0.018 * bandpassSvf 2700.0 0.3 (white 31))
+  * adsr (Adsr 0.085 0.26 0.74 0.36) g * !velOf s * 0.56
+
+#: Plucked harp — the swaying 3/4 through-line.  Bright pluck transient
+#: blooming into a warm ringing fundamental that decays naturally.
+harpVoice : Sig Gate -> Sig Key -> Sig Float
+harpVoice g s =
+    lowpassSvf (420.0 + (1400.0 + 1400.0 * warmth) * perc 5.5 g) 0.14
+      (0.76 * pm (!hzOf s) (0.24 * perc 15.0 g * sine (2.0 * !hzOf s))
+     + 0.22 * sine (2.0 * !hzOf s) * perc 6.5 g
+     + 0.08 * sine (3.0 * !hzOf s) * perc 11.0 g)
+  * adsr (Adsr 0.005 1.45 0.0 0.85) g * !velOf s * 0.52
+
+#: Muted felt piano: wool-damped harmonics and a whisper of hammer felt.
+feltVoice : Sig Gate -> Sig Key -> Sig Float
+feltVoice g s =
+    (lowpassSvf (620.0 + 950.0 * warmth) 0.12
+      (0.74 * sine (!hzOf s)
+     + 0.22 * sine (2.0 * !hzOf s) * perc 4.2 g
+     + 0.06 * sine (3.0 * !hzOf s) * perc 8.5 g)
+   + 0.032 * lowpassSvf 260.0 0.15 (white 43) * perc 50.0 g)
+  * adsr (Adsr 0.018 2.1 0.1 0.9) g * !velOf s * 0.42
+
+#: Bowed contrabass: woody, unhurried low foundation (never a club sub).
+contraVoice : Sig Gate -> Sig Key -> Sig Float
+contraVoice g s =
+    (lowpassSvf 310.0 0.16 (0.52 * saw (!hzOf s) + 0.52 * triangle (!hzOf s))
+   + 0.24 * bandpassSvf 138.0 0.42 (saw (!hzOf s)))
+  * adsr (Adsr 0.16 0.45 0.72 0.5) g * !velOf s * 0.62
+
+# ── Seated stereo stage & warm concert room ──────────────────────────────
+#
+# Seated left-to-right for natural L/R balance and dialogue across the room:
+# harp (-0.42), cello (-0.16), felt (wide), contrabass (+0.04), flute (+0.30).
+# Two slightly different warm halls give the room natural depth without glare.
+
+dryStage : Sig Stereo
+dryStage = pan (negate 0.42) harp
+         + pan (negate 0.16) cello
+         + pan 0.3 flute
+         + pan 0.04 contra
+         + pair (0.54 * chorus 0.18 0.35 felt)
+                (0.54 * allpass 0.021 0.48 (chorus 0.29 0.35 felt))
+
+roomFeedL : Sig Float
+roomFeedL = 0.54 * harp + 0.52 * cello + 0.38 * flute + 0.5 * felt + 0.2 * contra
+
+roomFeedR : Sig Float
+roomFeedR = 0.38 * harp + 0.42 * cello + 0.56 * flute + 0.5 * felt + 0.2 * contra
+
+hallL : Sig Float
+hallL = reverb 2.45 0.54 (highpassSvf 120.0 0.12 roomFeedL)
+
+hallR : Sig Float
+hallR = reverb 2.82 0.58 (highpassSvf 120.0 0.12 (allpass 0.029 0.48 roomFeedR))
+
+wetStage : Sig Stereo
+wetStage = pair (room * 0.42 * hallL) (room * 0.42 * hallR)
+
+sound : Sig Stereo
+sound = clip (0.76 * (dryStage + wetStage))
+
+# ═════════════════════════════ THE SCORE ═════════════════════════════════
+#
+# 48 bars of 3/4 (144 beats) at 72 BPM with local `tempoShape` rubato.
+# Every helper below constructs an exact 3-beat waltz bar (or 1/2-beat
+# subdivision), so all five voices stay aligned across every cadence.
+
+bpm : Int
+bpm = 72
+
+n : Int -> Int -> [: Key :]
+n k v = '(Key k v)
+
+#: Two eighths = 1 beat.
+e2 : [: a :] -> [: a :] -> [: a :]
+e2 a b = (a ++ b) |/ 2
+
+#: Dotted quarter + eighth = 2 beats (the singing cantabile lilt).
+dot : [: a :] -> [: a :] -> [: a :]
+dot a b = ((a |* 3) ++ b) |/ 2
+
+#: One full 3/4 bar (3 beats) of silence.
+barRest : [: a :]
+barRest = r |* 3
+
+barsRest : Int -> [: a :]
+barsRest k = r |* (3 * k)
+
+#: One 3/4 bar of swaying 6-eighth harp arpeggio (low -> high -> mid).
+w3 : Int -> Int -> Int -> Int -> Int -> Int -> Int -> [: Key :]
+w3 a b c d e f v =
+    (n a v ++ n b (v - 10) ++ n c (v - 6)
+  ++ n d (v - 4) ++ n e (v - 12) ++ n f (v - 14)) |/ 2
+
+#: Soft 3-beat chord on the felt piano.
+ch3 : Int -> Int -> Int -> Int -> Int -> [: Key :]
+ch3 a b c d v = (n a v || n b (v - 4) || n c (v - 4) || n d (v - 8)) |* 3
+
+#: Warm bowed contrabass holding a full 3/4 bar.
+cb : Int -> Int -> [: Key :]
+cb k v = n k v |* 3
+
+#: Contrabass with a gentle passing step on beat 3.
+cb2 : Int -> Int -> Int -> [: Key :]
+cb2 k1 k2 v = (n k1 v |* 2) ++ n k2 (v - 10)
+
+# ── Harp accompaniment figures (each exactly 1 bar = 3 beats) ────────────
+
+hDmaj9  : Int -> [: Key :]
+hDmaj9  v = w3 50 57 62 66 64 57 v         # D3 A3 D4 F#4 E4 A3
+
+hGmaj7  : Int -> [: Key :]
+hGmaj7  v = w3 43 55 59 66 62 59 v         # G2 G3 B3 F#4 D4 B3
+
+hGoverD : Int -> [: Key :]
+hGoverD v = w3 50 55 59 66 62 59 v         # D3 G3 B3 F#4 D4 B3
+
+hFsm7   : Int -> [: Key :]
+hFsm7   v = w3 42 54 57 64 61 57 v         # F#2 F#3 A3 E4 C#4 A3
+
+hBm9    : Int -> [: Key :]
+hBm9    v = w3 47 54 59 61 62 59 v         # B2 F#3 B3 C#4 D4 B3
+
+hEm9    : Int -> [: Key :]
+hEm9    v = w3 40 52 55 62 66 59 v         # E2 E3 G3 D4 F#4 B3
+
+hA7     : Int -> [: Key :]
+hA7     v = w3 45 52 57 61 67 61 v         # A2 E3 A3 C#4 G4 C#4
+
+hA7sus  : Int -> [: Key :]
+hA7sus  v = w3 45 52 57 62 67 62 v         # A2 E3 A3 D4 G4 D4
+
+hFs7    : Int -> [: Key :]
+hFs7    v = w3 42 54 58 64 61 58 v         # F#2 F#3 A#3 E4 C#4 A#3
+
+hGm6    : Int -> [: Key :]
+hGm6    v = w3 43 55 58 64 62 58 v         # G2 G3 Bb3 E4 D4 Bb3
+
+hC9     : Int -> [: Key :]
+hC9     v = w3 48 55 58 62 64 58 v         # C3 G3 Bb3 D4 E4 Bb3
+
+hFmaj9  : Int -> [: Key :]
+hFmaj9  v = w3 41 53 57 64 67 60 v         # F2 F3 A3 E4 G4 C4
+
+hAm7    : Int -> [: Key :]
+hAm7    v = w3 45 52 57 60 67 60 v         # A2 E3 A3 C4 G4 C4
+
+hBbM7   : Int -> [: Key :]
+hBbM7   v = w3 46 53 58 62 69 62 v         # Bb2 F3 Bb3 D4 A4 D4
+
+hDm9    : Int -> [: Key :]
+hDm9    v = w3 50 57 60 64 65 60 v         # D3 A3 C4 E4 F4 C4
+
+hGm7    : Int -> [: Key :]
+hGm7    v = w3 43 55 58 62 65 58 v         # G2 G3 Bb3 D4 F4 Bb3
+
+# ── Felt piano voicings (each 1 bar = 3 beats) ───────────────────────────
+
+fDmaj9 : Int -> [: Key :]
+fDmaj9 v = ch3 50 57 64 66 v               # D3 A3 E4 F#4
+
+fGmaj7 : Int -> [: Key :]
+fGmaj7 v = ch3 47 55 62 66 v               # B2 G3 D4 F#4
+
+fFsm7  : Int -> [: Key :]
+fFsm7  v = ch3 49 54 57 64 v               # C#3 F#3 A3 E4
+
+fBm9   : Int -> [: Key :]
+fBm9   v = ch3 47 54 61 62 v               # B2 F#3 C#4 D4
+
+fEm9   : Int -> [: Key :]
+fEm9   v = ch3 47 55 62 66 v               # B2 G3 D4 F#4
+
+fA7    : Int -> [: Key :]
+fA7    v = ch3 45 55 61 64 v               # A2 G3 C#4 E4
+
+fA7sus : Int -> [: Key :]
+fA7sus v = ch3 45 55 62 64 v               # A2 G3 D4 E4
+
+fFs7   : Int -> [: Key :]
+fFs7   v = ch3 46 54 61 64 v               # A#2 F#3 C#4 E4
+
+fGm6   : Int -> [: Key :]
+fGm6   v = ch3 46 55 62 64 v               # Bb2 G3 D4 E4
+
+fC9    : Int -> [: Key :]
+fC9    v = ch3 48 58 62 64 v               # C3 Bb3 D4 E4
+
+fFmaj9 : Int -> [: Key :]
+fFmaj9 v = ch3 48 57 64 67 v               # C3 A3 E4 G4
+
+fAm7   : Int -> [: Key :]
+fAm7   v = ch3 48 55 60 64 v               # C3 G3 C4 E4
+
+fBbM7  : Int -> [: Key :]
+fBbM7  v = ch3 46 57 62 65 v               # Bb2 A3 D4 F4
+
+fDm9   : Int -> [: Key :]
+fDm9   v = ch3 50 57 60 64 v               # D3 A3 C4 E4
+
+fGm7   : Int -> [: Key :]
+fGm7   v = ch3 46 55 62 65 v               # Bb2 G3 D4 F4
+
+# ═════════════════════════════ SECTIONS ══════════════════════════════════
+
+#: 1. PRELUDE — "First Light" (bars 1..4, D major).
+#:    Solo harp sets the swaying 3/4 pulse; felt piano enters softly on bar 3.
+secPrelude : [: Void :]
+secPrelude = ((hDmaj9 72 ++ hGoverD 68 ++ hDmaj9 74 ++ hA7sus 70) >>= voices.harp)
+          || ((barsRest 2 ++ fDmaj9 56 ++ fA7sus 54) >>= voices.felt)
+          || ((barsRest 2 ++ cb 38 62 ++ cb 45 58) >>= voices.contra)
+
+#: 2. SECTION A — "The Cello Sings" (bars 5..16, D major, Rule of Three).
+#:    Phrase 1 (5..8):   Dmaj9 -> F#m7 -> Gmaj7 -> A7
+#:    Phrase 2 (9..12):  Dmaj9 -> Bm9  -> Em9   -> A7 (flute echoes cadence)
+#:    Phrase 3 (13..16): Gmaj7 -> F#7  -> Bm9   -> A7 (emotional climb + breath)
+celloA1 : [: Key :]
+celloA1 = (dot (n 66 86) (n 64 80) ++ n 62 78)                 # bar 5: F#4. E4 D4
+       ++ (dot (n 61 80) (n 62 78) ++ n 64 82)                 # bar 6: C#4. D4 E4
+       ++ (dot (n 66 88) (n 67 84) ++ n 69 90)                 # bar 7: F#4. G4 A4
+       ++ (n 67 84 ++ e2 (n 66 78) (n 64 76) ++ n 64 72)       # bar 8: G4 F#4-E4 E4
+
+celloA2 : [: Key :]
+celloA2 = (dot (n 66 88) (n 64 82) ++ n 62 80)                 # bar 9:  say it again...
+       ++ (dot (n 62 82) (n 64 80) ++ n 66 86)                 # bar 10: over Bm9, turns upward
+       ++ (dot (n 71 94) (n 69 88) ++ n 67 84)                 # bar 11: lifts to B4 -> A4 -> G4
+       ++ (n 66 82 ++ n 64 76 |* 2)                            # bar 12: sighs F#4 -> E4
+
+celloA3 : [: Key :]
+celloA3 = (dot (n 67 90) (n 69 88) ++ n 71 94)                 # bar 13: G4. A4 B4 (climbing!)
+       ++ (dot (n 73 98) (n 71 92) ++ n 70 90)                 # bar 14: C#5. B4 A#4 (over F#7!)
+       ++ (dot (n 74 100) (n 73 94) ++ n 71 90)                # bar 15: D5. C#5 B4 (peak!)
+       ++ (n 69 86 |* 2 ++ n 67 78)                            # bar 16: settles A4 -> G4 (A7)
+
+#: Flute joins quietly to echo phrase 2 and warm the cadence of phrase 3.
+fluteA : [: Key :]
+fluteA = barsRest 6
+      ++ (r ++ n 76 64 ++ n 74 62)                             # bar 11: delicate E5 D5 echo
+      ++ (n 73 66 |* 2 ++ r)                                   # bar 12: C#5 over A7
+      ++ (r ++ dot (n 74 70) (n 71 66))                        # bar 13: D5 B4
+      ++ (n 73 74 |* 2 ++ n 76 72)                             # bar 14: C#5 E5
+      ++ (n 78 78 |* 2 ++ n 74 72)                             # bar 15: F#5 D5
+      ++ (n 73 70 |* 2 ++ r)                                   # bar 16: C#5 rest
+
+secA_body : [: Void :]
+secA_body = ((hDmaj9 70 ++ hFsm7 68 ++ hGmaj7 70 ++ hA7 68
+           ++ hDmaj9 76 ++ hBm9 74  ++ hEm9 76   ++ hA7 74
+           ++ hGmaj7 82 ++ hFs7 82  ++ hBm9 84) >>= voices.harp)
+         || ((barsRest 4
+           ++ fDmaj9 60 ++ fBm9 58  ++ fEm9 62   ++ fA7 60
+           ++ fGmaj7 68 ++ fFs7 68  ++ fBm9 72) >>= voices.felt)
+         || ((cb 38 64 ++ cb 42 62 ++ cb 43 64 ++ cb2 45 43 62
+           ++ cb 38 72 ++ cb 47 70 ++ cb 40 72 ++ cb 45 70
+           ++ cb 43 78 ++ cb 42 78 ++ cb 47 80) >>= voices.contra)
+         || ((celloA1 ++ celloA2 ++ (dot (n 67 90) (n 69 88) ++ n 71 94)
+                                 ++ (dot (n 73 98) (n 71 92) ++ n 70 90)
+                                 ++ (dot (n 74 100) (n 73 94) ++ n 71 90)) >>= voices.cello)
+         || ((barsRest 6
+           ++ (r ++ n 76 64 ++ n 74 62)
+           ++ (n 73 66 |* 2 ++ r)
+           ++ (r ++ dot (n 74 70) (n 71 66))
+           ++ (n 73 74 |* 2 ++ n 76 72)
+           ++ (n 78 78 |* 2 ++ n 74 72)) >>= voices.flute)
+
+#: Bar 16 breathes slightly (`72 -> 64 -> 72`) before Section B begins.
+secA_turn : [: Void :]
+secA_turn = tempoShape [Step 0.0 72.0, Ramp 0.65 64.0, Ramp 1.0 72.0]
+            ((hA7 74 >>= voices.harp)
+          || (fA7 64 >>= voices.felt)
+          || (cb 45 72 >>= voices.contra)
+          || ((n 69 86 |* 2 ++ n 67 78) >>= voices.cello)
+          || ((n 73 70 |* 2 ++ r) >>= voices.flute))
+
+secA : [: Void :]
+secA = secA_body ++ secA_turn
+
+#: 3. SECTION B — "The Duet" (bars 17..24, B minor -> G minor -> C7 pivot).
+#:    Flute sings the upper cantabile line while cello weaves independent
+#:    counterpoint underneath.  Bars 21..24 pivot Gmaj7 -> Gm6 -> C9 -> C7
+#:    straight into the sunlit chromatic mediant F major!
+fluteB : [: Key :]
+fluteB = (dot (n 78 84) (n 76 80) ++ n 74 78)                  # bar 17: Bm9: F#5. E5 D5
+      ++ (dot (n 76 82) (n 74 78) ++ n 71 76)                  # bar 18: Em9: E5. D5 B4
+      ++ (dot (n 73 82) (n 74 80) ++ n 76 86)                  # bar 19: A7:  C#5. D5 E5
+      ++ (n 74 82 |* 2 ++ n 73 76)                             # bar 20: Dmaj9: D5 -> C#5
+      ++ (dot (n 71 84) (n 74 82) ++ n 78 88)                  # bar 21: Gmaj7: B4. D5 F#5
+      ++ (dot (n 76 88) (n 74 82) ++ n 70 84)                  # bar 22: Gm6! E5. D5 Bb4 (heart-tug!)
+      ++ (dot (n 74 86) (n 72 82) ++ n 70 80)                  # bar 23: C9:  D5. C5 Bb4
+      ++ (n 72 84 ++ e2 (n 74 82) (n 76 86) ++ n 79 90)        # bar 24: C7 -> rising C5 D5-E5 G5 into F!
+
+celloB : [: Key :]
+celloB = (n 59 78 ++ n 62 82 |* 2)                             # bar 17: B3 -> D4 (contrary to flute!)
+      ++ (n 64 80 ++ n 67 84 ++ n 66 80)                       # bar 18: E4 G4 F#4
+      ++ (n 64 82 |* 2 ++ n 61 78)                             # bar 19: E4 -> C#4
+      ++ (dot (n 62 84) (n 64 80) ++ n 66 82)                  # bar 20: D4. E4 F#4
+      ++ (n 67 84 |* 2 ++ n 62 78)                             # bar 21: G4 -> D4
+      ++ (n 67 86 ++ n 64 82 ++ n 62 80)                       # bar 22: G4 E4 D4 (under Gm6)
+      ++ (n 64 84 |* 2 ++ n 67 86)                             # bar 23: E4 -> G4 (guide tone of C9!)
+      ++ (n 64 82 ++ n 67 86 ++ n 70 88)                       # bar 24: E4 G4 Bb4 (pulling to A4 of F!)
+
+secB : [: Void :]
+secB = ((hBm9 78 ++ hEm9 78 ++ hA7 76 ++ hDmaj9 78
+      ++ hGmaj7 80 ++ hGm6 82 ++ hC9 82 ++ hC9 84) >>= voices.harp)
+    || ((fBm9 66 ++ fEm9 66 ++ fA7 64 ++ fDmaj9 66
+      ++ fGmaj7 68 ++ fGm6 72 ++ fC9 72 ++ fC9 74) >>= voices.felt)
+    || ((cb 47 76 ++ cb 40 76 ++ cb 45 74 ++ cb 38 76
+      ++ cb 43 78 ++ cb 43 80 ++ cb 36 80 ++ cb2 36 40 82) >>= voices.contra)
+    || (fluteB >>= voices.flute)
+    || (celloB >>= voices.cello)
+
+#: 4. SECTION C — "Luminous Distance" (bars 25..34, F major -> A7 halt).
+#:    Chromatic mediant lift into warm F major (bars 25..32), then the
+#:    middle half-cadence on A7 (bar 33) slowing into two beats of pure
+#:    concert-room silence (bar 34) with a delicate harp pickup home.
+fluteC : [: Key :]
+fluteC = (dot (n 81 94) (n 79 88) ++ n 77 86)                  # bar 25: Fmaj9: A5. G5 F5 (soaring!)
+      ++ (dot (n 76 86) (n 77 84) ++ n 79 90)                  # bar 26: Am7:   E5. F5 G5
+      ++ (dot (n 81 96) (n 79 90) ++ n 74 86)                  # bar 27: BbM7:  A5. G5 D5
+      ++ (n 76 88 |* 2 ++ n 72 80)                             # bar 28: C9:    E5 -> C5
+      ++ (dot (n 77 92) (n 76 86) ++ n 74 84)                  # bar 29: Dm9:   F5. E5 D5
+      ++ (dot (n 74 86) (n 72 82) ++ n 70 80)                  # bar 30: BbM7:  D5. C5 Bb4
+      ++ (dot (n 74 86) (n 72 82) ++ n 70 80)                  # bar 31: Gm7:   D5. C5 Bb4
+      ++ (n 73 86 |* 2 ++ n 76 84)                             # bar 32: A7!    C#5 -> E5 (back to D!)
+
+celloC : [: Key :]
+celloC = (n 69 88 ++ n 67 84 ++ n 65 82)                       # bar 25: A4 G4 F4 (warm 6ths/octaves)
+      ++ (n 64 84 |* 2 ++ n 67 86)                             # bar 26: E4 -> G4
+      ++ (dot (n 65 88) (n 67 86) ++ n 69 90)                  # bar 27: F4. G4 A4
+      ++ (n 67 86 ++ n 64 82 ++ n 60 78)                       # bar 28: G4 E4 C4
+      ++ (n 62 86 ++ n 65 88 ++ n 69 90)                       # bar 29: D4 F4 A4
+      ++ (n 70 88 |* 2 ++ n 65 82)                             # bar 30: Bb4 -> F4
+      ++ (n 67 86 ++ n 65 82 ++ n 62 80)                       # bar 31: G4 F4 D4
+      ++ (n 64 84 |* 2 ++ n 61 80)                             # bar 32: E4 -> C#4 (leading to A7!)
+
+secC_main : [: Void :]
+secC_main = ((hFmaj9 92 ++ hAm7 90 ++ hBbM7 94 ++ hC9 90
+           ++ hDm9 90   ++ hBbM7 88 ++ hGm7 86 ++ hA7 82) >>= voices.harp)
+         || ((fFmaj9 84 ++ fAm7 82 ++ fBbM7 86 ++ fC9 82
+           ++ fDm9 82   ++ fBbM7 80 ++ fGm7 78 ++ fA7 76) >>= voices.felt)
+         || ((cb 41 90 ++ cb 45 88 ++ cb 46 92 ++ cb 36 88
+           ++ cb 38 88 ++ cb 46 86 ++ cb 43 84 ++ cb 45 82) >>= voices.contra)
+         || (fluteC >>= voices.flute)
+         || (celloC >>= voices.cello)
+
+#: Bars 33..34: the middle cadence and silent breath!
+#: Bar 33 holds A7sus4 -> A7 while slowing 72 -> 54 BPM; bar 34 has two
+#: beats of pure stillness before a lone harp pickup leads us back to D.
+secC_cadence : [: Void :]
+secC_cadence = tempoShape [Step 0.0 72.0, Ramp 0.5 54.0, Step 1.0 64.0]
+               (((((n 45 74 ++ n 52 68 ++ n 57 66 ++ n 62 66 ++ n 61 62 ++ r) |/ 2)
+                 ++ (r |* 2 ++ e2 (n 57 62) (n 61 66))) >>= voices.harp)
+              || ((fA7sus 66 ++ barRest) >>= voices.felt)
+              || ((cb 45 70 ++ barRest) >>= voices.contra)
+              || (((n 74 78 ++ n 73 72 |* 2) ++ barRest) >>= voices.flute)
+              || (((n 62 76 ++ n 61 70 |* 2) ++ barRest) >>= voices.cello))
+
+secC : [: Void :]
+secC = secC_main ++ secC_cadence
+
+#: 5. SECTION A' — "Homecoming" (bars 35..42, D major).
+#:    Flute and cello share Theme A tenderly a sixth/octave apart:
+#:    Dmaj9 -> F#m7 -> Gmaj7 -> A7 | Bm9 -> Gmaj7 -> Em9 -> A7.
+fluteA2 : [: Key :]
+fluteA2 = (dot (n 78 78) (n 76 74) ++ n 74 72)                 # bar 35: tender homecoming (mp!)
+       ++ (dot (n 73 74) (n 74 72) ++ n 76 76)                 # bar 36: C#5. D5 E5
+       ++ (dot (n 78 80) (n 79 76) ++ n 81 82)                 # bar 37: F#5. G5 A5
+       ++ (n 79 76 ++ e2 (n 78 72) (n 76 70) ++ n 76 68)       # bar 38: G5 F#5-E5 E5
+       ++ (dot (n 74 76) (n 73 72) ++ n 71 70)                 # bar 39: Bm9: D5. C#5 B4
+       ++ (dot (n 74 78) (n 76 74) ++ n 78 80)                 # bar 40: Gmaj7: D5. E5 F#5
+       ++ (dot (n 76 76) (n 74 72) ++ n 71 68)                 # bar 41: Em9: E5. D5 B4
+       ++ (n 73 72 |* 2 ++ n 76 70)                            # bar 42: A7: C#5 -> E5
+
+celloA_home : [: Key :]
+celloA_home = (n 62 70 |* 2 ++ n 57 66)                        # bar 35: warm hushed D4 -> A3
+           ++ (n 61 70 ++ n 64 72 ++ n 61 68)                  # bar 36: C#4 E4 C#4
+           ++ (dot (n 62 74) (n 64 72) ++ n 66 76)             # bar 37: D4. E4 F#4 (a 10th below flute!)
+           ++ (n 64 72 |* 2 ++ n 61 66)                        # bar 38: E4 -> C#4
+           ++ (dot (n 66 76) (n 64 72) ++ n 62 70)             # bar 39: F#4. E4 D4
+           ++ (n 67 76 ++ n 66 72 ++ n 62 68)                  # bar 40: G4 F#4 D4
+           ++ (n 64 74 ++ n 67 74 ++ n 66 70)                  # bar 41: E4 G4 F#4
+           ++ (n 64 70 ++ n 67 68 ++ n 64 64)                  # bar 42: E4 G4 E4
+
+secA2 : [: Void :]
+secA2 = ((hDmaj9 72 ++ hFsm7 70 ++ hGmaj7 72 ++ hA7 70
+       ++ hBm9 72   ++ hGmaj7 72 ++ hEm9 70  ++ hA7 68) >>= voices.harp)
+     || ((fDmaj9 56 ++ fFsm7 54 ++ fGmaj7 56 ++ fA7 54
+       ++ fBm9 56   ++ fGmaj7 56 ++ fEm9 54  ++ fA7 52) >>= voices.felt)
+     || ((cb 38 66 ++ cb 42 64 ++ cb 43 66 ++ cb 45 64
+       ++ cb 47 66 ++ cb 43 66 ++ cb 40 64 ++ cb 45 62) >>= voices.contra)
+     || (fluteA2 >>= voices.flute)
+     || (celloA_home >>= voices.cello)
+
+#: 6. CODA — "Still Water" (bars 43..48, D major, ritardando 72 -> 46 BPM).
+#:    Gmaj7 -> Gm6 (one last bittersweet shadow) -> Dmaj9 -> Dmaj9,
+#:    flute floating up to F#5 as the harp rings out into silence.
+secCoda : [: Void :]
+secCoda = tempoShape [Step 0.0 72.0, Step 0.33 66.0, Ramp 1.0 46.0]
+          (((hGmaj7 76 ++ hGm6 72 ++ hDmaj9 70 ++ hDmaj9 64
+          ++ ((n 50 62 ++ n 57 58 ++ n 62 56 ++ n 64 56 ++ n 66 60 ++ n 69 54) |/ 2)
+          ++ ((n 74 52 |* 2) ++ r)) >>= voices.harp)
+        || ((fGmaj7 64 ++ fGm6 62 ++ fDmaj9 60 ++ fDmaj9 54 ++ fDmaj9 48 ++ barRest) >>= voices.felt)
+        || ((cb 43 72 ++ cb 43 68 ++ cb 38 68 ++ cb 38 62 ++ (n 38 54 |* 2 ++ r) ++ barRest) >>= voices.contra)
+        || (((dot (n 74 82) (n 71 76) ++ n 74 74)
+          ++ (dot (n 74 78) (n 70 72) ++ n 74 72)
+          ++ (n 76 74 |* 2 ++ n 78 76)
+          ++ (n 78 72 |* 3)
+          ++ (n 78 58 |* 2 ++ r)
+          ++ barRest) >>= voices.flute)
+        || (((n 67 78 ++ n 66 74 ++ n 62 72)
+          ++ (n 67 74 ++ n 64 70 ++ n 62 68)
+          ++ (n 66 72 |* 2 ++ n 64 68)
+          ++ (n 62 68 |* 3)
+          ++ (n 62 54 |* 2 ++ r)
+          ++ barRest) >>= voices.cello))
+
+score : [: Void :]
+score = secPrelude ++ secA ++ secB ++ secC ++ secA2 ++ secCoda
